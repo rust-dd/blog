@@ -1,5 +1,5 @@
-use argon2::{password_hash::SaltString, Argon2, PasswordHasher};
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use argon2::{Argon2, PasswordHasher, password_hash::SaltString};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use std::io::{self, Read};
 
 fn random<const N: usize>() -> [u8; N] {

@@ -1,197 +1,101 @@
-use dioxus::fullstack::FullstackContext;
-use dioxus::prelude::*;
-
-use crate::{
-    components::{
-        loader,
-        shell::{self, CONTENT_ID},
+use topcoat::{
+    Result,
+    asset::{AssetBundle, RouterBuilderAssetExt, asset},
+    context::{BaseUrl, Cx},
+    cookie::CookieLayer,
+    router::{
+        Body, LayerFn, LayerFuture, Method, Next, Router, RouterBuilderDirectoryExt, RouterBuilderDiscoverExt, Slot,
+        TrustedProxies,
+        error::{NotFoundError, redirect_permanent},
+        header::HOST,
+        layout,
+        request::{headers, method, uri},
+        response::IntoResponse,
     },
-    pages::{about, admin, home, opensource, post, projects},
-    search::SearchQuery,
-    seo,
+    runtime::RuntimeLayer,
+    view::{View, ViewExt, view},
 };
 
-#[derive(Routable, Clone, PartialEq, Debug)]
-pub enum Route {
-    #[layout(AdminLayout)]
-    #[route("/admin")]
-    Admin {},
-    #[route("/admin/new")]
-    AdminNew {},
-    #[route("/admin/edit/:id")]
-    AdminEdit { id: String },
-    #[end_layout]
-    #[layout(Layout)]
-    #[route("/?:..query")]
-    Home { query: SearchQuery },
-    #[route("/post/:slug")]
-    Post { slug: String },
-    #[route("/about")]
-    About {},
-    #[route("/projects")]
-    Projects {},
-    #[route("/opensource")]
-    OpenSource {},
-    #[route("/:..route")]
-    PageNotFound { route: Vec<String> },
+use crate::{
+    seo,
+    site::{self, not_found},
+};
+
+const FONTS: &str = "https://fonts.googleapis.com/css2?family=Fira+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&family=Source+Code+Pro:wght@400;500;600&family=Source+Serif+4:ital,opsz,wght@0,8..60,400..700;1,8..60,400..700&display=swap";
+
+pub fn router(db: crate::data::db::Db) -> Result<Router> {
+    let mut builder = Router::builder()
+        .discover()
+        .assets(AssetBundle::load()?)
+        .public_dir("./public")
+        .with(BaseUrl::new(seo::SITE_URL)?)
+        .with(db)
+        .layer(LayerFn::new(None::<&str>, edge))
+        .layer(CookieLayer::new())
+        .layer(RuntimeLayer::new());
+    // Railway's proxy appends the client address as the last X-Forwarded-For entry.
+    if std::env::var("ADMIN_TRUST_PROXY").as_deref() == Ok("true") {
+        builder = builder.trusted_proxies(TrustedProxies::new().nearest(1));
+    }
+    Ok(builder.build())
 }
 
-#[component]
-pub fn App() -> Element {
-    rsx! {
-        // Fallback only; every page sets its own title, and the last one set wins.
-        document::Title { "{seo::SITE_NAME}" }
-        document::Stylesheet { href: asset!("/assets/tailwind.css") }
-        document::Stylesheet { href: "/katex.min.css" }
-        document::Link { rel: "icon", href: "/favicon.ico" }
-        document::Meta { name: "theme-color", content: "#1A1210" }
-        document::Meta { property: "og:site_name", content: seo::SITE_NAME }
-        document::Meta { property: "og:locale", content: "en_US" }
-        document::Meta { name: "twitter:site", content: seo::X_HANDLE }
-        document::Meta { name: "twitter:creator", content: seo::X_HANDLE }
-        document::Link {
-            rel: "alternate",
-            r#type: "application/rss+xml",
-            title: "Rust-DD RSS Feed",
-            href: seo::absolute_url("/rss.xml")
-        }
-        document::Link { rel: "preconnect", href: "https://fonts.googleapis.com" }
-        document::Link { rel: "preconnect", href: "https://fonts.gstatic.com" }
-        document::Link {
-            rel: "stylesheet",
-            href: "https://fonts.googleapis.com/css2?family=Fira+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&family=Source+Code+Pro:wght@400;500;600&family=Source+Serif+4:ital,opsz,wght@0,8..60,400..700;1,8..60,400..700&display=swap"
-        }
-        document::Script {
-            "document.addEventListener('keydown',function(e){{var t=e.target;if(e.metaKey||e.ctrlKey||e.altKey||(t&&(t.tagName==='INPUT'||t.tagName==='TEXTAREA'||t.isContentEditable)))return;if(e.key==='s'||e.key==='S'||e.key==='/'){{var i=document.getElementById('search');if(i){{e.preventDefault();i.focus();}}}}}});"
-        }
-        document::Script {
-            src: asset!("/assets/admin-navigation.js")
-        }
+#[layout("/", with(seo::site_defaults()))]
+pub async fn document(cx: &Cx, slot: Slot<'_>) -> Result<impl View> {
+    Ok(view! {
+        <!DOCTYPE html>
+        <html lang="en">
+            <head>
+                topcoat::metadata::tags()
+                seo::head_tags()
+                <meta property="og:locale" content="en_US">
+                <link rel="icon" href="/favicon.ico">
+                <link
+                    rel="alternate"
+                    type="application/rss+xml"
+                    title="Rust-DD RSS Feed"
+                    href=(seo::absolute_url("/rss.xml"))
+                >
+                <link rel="preconnect" href="https://fonts.googleapis.com">
+                <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="">
+                <link rel="stylesheet" href=(FONTS)>
+                <link rel="stylesheet" href=(asset!("assets/tailwind.css"))>
+                <link rel="stylesheet" href="/katex.min.css">
+                <script src=(asset!("assets/site.js")) defer=""></script>
+                topcoat::runtime::script()
+                topcoat::dev::script()
+            </head>
+            <body><div class="min-h-screen bg-bg text-fg font-sans">(slot)</div></body>
+        </html>
+    })
+}
 
-        div { class: "min-h-screen bg-bg text-fg font-sans",
-            Router::<Route> {}
+/// Wraps every request, misses included: canonicalizes the host and renders the branded 404.
+fn edge<'a>(cx: &'a Cx, body: Body, next: Next<'a>) -> LayerFuture<'a> {
+    Box::pin(async move {
+        if let Some(host) = headers(cx).get(HOST).and_then(|host| host.to_str().ok())
+            && let Some(bare) = host.strip_prefix("www.")
+        {
+            let path = uri(cx).path_and_query().map_or("/", |path| path.as_str());
+            return Err(redirect_permanent(format!("https://{bare}{path}")).into());
         }
-        dialog { id: "admin-unsaved-dialog", class: "admin-confirm-dialog",
-            aria_labelledby: "admin-unsaved-title", aria_describedby: "admin-unsaved-description",
-            div { class: "admin-eyebrow", "BEFORE YOU GO" }
-            h2 { id: "admin-unsaved-title", "Keep your latest words?" }
-            p { id: "admin-unsaved-description", "You have changes that haven’t been saved. Stay here to keep writing, or leave without saving them." }
-            div { class: "admin-modal-actions",
-                button { id: "admin-unsaved-stay", class: "admin-button", autofocus: true, "Stay here" }
-                button { id: "admin-unsaved-leave", class: "admin-danger-button", "Leave without saving" }
+        let result = next.run(cx, body).await;
+        let page_request = matches!(*method(cx), Method::GET | Method::HEAD);
+        match result {
+            Err(error) if page_request && error.is::<NotFoundError>() => {
+                let cx = &cx.with_many((seo::site_defaults(), not_found::metadata()));
+                let page = view! {
+                    document(
+                        slot: Slot::new(
+                            view! {
+                                site::site(slot: Slot::new(view! { not_found::content() }))
+                            },
+                        )
+                    )
+                };
+                page.single().await?.into_response(cx)
             }
+            other => other,
         }
-    }
-}
-
-#[component]
-fn Layout() -> Element {
-    rsx! {
-        a { href: "#{CONTENT_ID}", class: "skip-link", "Skip to content" }
-        div { class: "shell",
-            div { class: "shell-search", shell::SearchBar {} }
-            SuspenseBoundary {
-                fallback: |_| rsx! {
-                    div { class: "loader-wrap", loader::Inline { message: "Loading page...".to_string() } }
-                },
-                Outlet::<Route> {}
-            }
-            shell::Footer {}
-        }
-    }
-}
-
-#[component]
-fn AdminLayout() -> Element {
-    rsx! {
-        document::Meta { name: "robots", content: "noindex, nofollow" }
-        document::Title { "Admin · Rust-DD" }
-        SuspenseBoundary {
-            fallback: |_| rsx! { div { class: "admin-loading", "Opening your writing desk…" } },
-            admin::Gate {}
-        }
-    }
-}
-
-#[component]
-fn Admin() -> Element {
-    rsx! { admin::List {} }
-}
-
-#[component]
-fn AdminNew() -> Element {
-    rsx! { admin::editor::Editor { id: None } }
-}
-
-#[component]
-fn AdminEdit(id: String) -> Element {
-    rsx! {
-        for id in [id] {
-            admin::editor::Editor { key: "{id}", id: Some(id) }
-        }
-    }
-}
-
-#[component]
-fn Home(query: SearchQuery) -> Element {
-    rsx! { home::Component { query: query.0 } }
-}
-
-#[component]
-fn Post(slug: String) -> Element {
-    // Keys only apply inside a list, hence the one-item loop: moving between posts has to remount
-    // the page, since it reads its data and head tags once per mount.
-    rsx! {
-        for slug in [slug] {
-            post::Component { key: "{slug}", slug }
-        }
-    }
-}
-
-#[component]
-fn About() -> Element {
-    rsx! { about::Component {} }
-}
-
-#[component]
-fn Projects() -> Element {
-    rsx! { projects::Component {} }
-}
-
-#[component]
-fn OpenSource() -> Element {
-    rsx! { opensource::Component {} }
-}
-
-#[component]
-fn PageNotFound(route: Vec<String>) -> Element {
-    let attempted_path = if route.is_empty() {
-        "/".to_string()
-    } else {
-        format!("/{}", route.join("/"))
-    };
-    FullstackContext::commit_http_status(StatusCode::NOT_FOUND, None);
-
-    rsx! {
-        seo::PageMeta {
-            title: seo::page_title("Page not found"),
-            description: "This page could not be found on Rust-DD.",
-            path: attempted_path.clone(),
-            noindex: true,
-        }
-        shell::Sidebar {}
-        main { id: CONTENT_ID, tabindex: "-1", class: "shell-main",
-            div { class: "doc-title", style: "margin-top: 36px",
-                h1 { class: "doc-h1", "Page not found" }
-            }
-            p { class: "doc-lead",
-                "Nothing lives at "
-                code { class: "ident text-mod", "{attempted_path}" }
-                "."
-            }
-            p { class: "doc-text", style: "margin-top: 18px",
-                Link { to: Route::Home { query: SearchQuery::default() }, class: "text-mod", "Back to all posts" }
-            }
-        }
-    }
+    })
 }
