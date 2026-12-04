@@ -1,7 +1,5 @@
 use chrono::{DateTime, Utc};
 use rss::{ChannelBuilder, Item};
-use surrealdb::{Surreal, engine::remote::http::Client};
-use surrealdb_types::SurrealValue;
 use topcoat::{
     Result,
     context::Cx,
@@ -10,9 +8,9 @@ use topcoat::{
 
 use crate::{
     data::{
-        db::conn,
+        db::{Db, db},
         markdown::process_markdown,
-        posts::{POST_FIELDS, published_posts},
+        posts::{published_posts, published_with_bodies},
         types::Post,
     },
     seo::{SITE_DESCRIPTION, SITE_NAME, absolute_url, meta_description},
@@ -40,16 +38,11 @@ fn document(name: &str, content_type: &'static str, body: Result<String>) -> Doc
 
 #[route(GET "/rss.xml")]
 async fn serve_rss(cx: &Cx) -> Result<Document> {
-    Ok(document("rss", XML, rss_feed(&*conn(cx).await).await))
+    Ok(document("rss", XML, rss_feed(db(cx)).await))
 }
 
-async fn rss_feed(db: &Surreal<Client>) -> Result<String> {
-    let mut query = db
-        .query(format!(
-            "SELECT {POST_FIELDS} FROM post WHERE is_published = true ORDER BY created_at DESC;"
-        ))
-        .await?;
-    let mut posts = query.take::<Vec<Post>>(0)?;
+async fn rss_feed(db: &Db) -> Result<String> {
+    let mut posts = db.run(published_with_bodies).await?;
 
     for post in &mut posts {
         post.created_at = DateTime::parse_from_rfc3339(&post.created_at)?
@@ -83,33 +76,21 @@ async fn rss_feed(db: &Surreal<Client>) -> Result<String> {
 
 #[route(GET "/sitemap.xml")]
 async fn serve_sitemap(cx: &Cx) -> Result<Document> {
-    Ok(document("sitemap", XML, sitemap_xml(&*conn(cx).await).await))
+    Ok(document("sitemap", XML, sitemap_xml(db(cx)).await))
 }
 
-async fn sitemap_xml(db: &Surreal<Client>) -> Result<String> {
-    #[derive(SurrealValue)]
-    struct SitemapPost {
-        slug: Option<String>,
-        created_at: String,
-        content_updated_at: Option<String>,
-    }
+fn lastmod(post: &Post) -> &str {
+    post.content_updated_at.as_deref().unwrap_or(&post.created_at)
+}
 
-    impl SitemapPost {
-        fn lastmod(&self) -> &str {
-            self.content_updated_at.as_deref().unwrap_or(&self.created_at)
-        }
-    }
-
-    let posts = db
-        .query("SELECT slug, <string>created_at AS created_at, <option<string>>content_updated_at AS content_updated_at FROM post WHERE is_published = true ORDER BY created_at DESC;")
-        .await?
-        .take::<Vec<SitemapPost>>(0)?;
+async fn sitemap_xml(db: &Db) -> Result<String> {
+    let posts = db.run(published_posts).await?;
     let mut sitemap = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     sitemap.push_str("<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n");
 
     // Only indexable HTML pages belong here. No changefreq/priority: Google ignores both. lastmod
-    // uses content_updated_at, not updated_at, which changes on every view count.
-    let latest_change = posts.iter().map(SitemapPost::lastmod).max();
+    // is the last text edit, not updated_at, which also moves on publication changes.
+    let latest_change = posts.iter().map(lastmod).max();
     for (path, lastmod) in [
         ("/", latest_change),
         ("/about", None),
@@ -123,7 +104,7 @@ async fn sitemap_xml(db: &Surreal<Client>) -> Result<String> {
             push_sitemap_url(
                 &mut sitemap,
                 &absolute_url(&format!("/post/{slug}")),
-                Some(post.lastmod()),
+                Some(lastmod(post)),
             );
         }
     }
@@ -152,11 +133,11 @@ async fn serve_robots(cx: &Cx) -> Result<Document> {
 /// Plain-markdown site index for LLM crawlers, per https://llmstxt.org.
 #[route(GET "/llms.txt")]
 async fn serve_llms(cx: &Cx) -> Result<Document> {
-    Ok(document("llms.txt", TEXT, llms_txt(&*conn(cx).await).await))
+    Ok(document("llms.txt", TEXT, llms_txt(db(cx)).await))
 }
 
-async fn llms_txt(db: &Surreal<Client>) -> Result<String> {
-    let posts = published_posts(db).await?;
+async fn llms_txt(db: &Db) -> Result<String> {
+    let posts = db.run(published_posts).await?;
     let mut llms = format!("# {SITE_NAME}\n\n> {SITE_DESCRIPTION}\n\n## Posts\n\n");
     for post in &posts {
         if let Some(slug) = &post.slug {

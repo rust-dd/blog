@@ -32,6 +32,8 @@ COPY --from=builder /work/public /app/public
 ENV RUST_LOG="info"
 ENV HOST="0.0.0.0"
 ENV PORT="8080"
+# A Railway volume is mounted at /data, so the database outlives deploys.
+ENV DATABASE_PATH="/data/blog.db"
 # The service sees every host core; a few workers serve this traffic with less memory.
 ENV TOKIO_WORKER_THREADS="4"
 

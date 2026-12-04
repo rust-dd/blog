@@ -1,11 +1,11 @@
 # Blog
 
-A blog engine written in Rust, powered by SurrealDB. This project runs [https://rust-dd.com](https://rust-dd.com).
+A blog engine written in Rust, powered by Topcoat and SQLite. This project runs [https://rust-dd.com](https://rust-dd.com).
 
 ## Stack
 
 - [Topcoat](https://github.com/tokio-rs/topcoat) `0.12` (server-rendered pages, shards for live search and the admin preview, no WebAssembly)
-- SurrealDB `3.x`
+- SQLite (bundled through `rusqlite`), stored on a Railway volume
 - TailwindCSS (prebuilt into `assets/tailwind.css`)
 
 ## Local Development
@@ -14,15 +14,8 @@ A blog engine written in Rust, powered by SurrealDB. This project runs [https://
 
 - [Rust](https://www.rust-lang.org/tools/install) 1.99 or newer
 - [Topcoat CLI](https://github.com/tokio-rs/topcoat): `cargo install topcoat-cli --locked`
-- [SurrealDB](https://surrealdb.com/install)
 
-Prepare the database (schema lives in `database/schema/`, managed by [surrealkit](https://github.com/surrealdb/surrealkit)):
-
-```bash
-./db.sh
-cargo binstall surrealkit
-surrealkit sync
-```
+The database is a single SQLite file at `DATABASE_PATH` (`blog.db` by default). The server creates the schema from `src/data/schema.sql` on startup. While the file has no posts and `SURREAL_HOST` is set, the first start copies the authors and posts from the old SurrealDB.
 
 Run the dev server, which rebuilds, bundles assets and reloads the browser on every change:
 
@@ -30,7 +23,7 @@ Run the dev server, which rebuilds, bundles assets and reloads the browser on ev
 topcoat dev
 ```
 
-The server listens on `HOST`/`PORT` (`127.0.0.1:3000` by default) and reads the `SURREAL_*` variables from `.env`. Point them at a local database before running it: the committed setup targets production.
+The server listens on `HOST`/`PORT` (`127.0.0.1:3000` by default).
 
 After changing classes, regenerate the stylesheet with the Tailwind v3 standalone CLI, which bundles `@tailwindcss/typography`:
 
@@ -62,8 +55,6 @@ To keep a retrievable copy of the password, save it as a normal, unsealed `ADMIN
 
 For local development, set `ADMIN_ORIGIN=http://127.0.0.1:3000` to match your dev server URL. HTTPS and secure cookies are required for all other hosts. Keep credentials out of git; local `*.env` files are ignored. `ADMIN_TRUST_PROXY=true` enables per-client throttling behind a trusted reverse proxy; enable it only when the app cannot be reached directly and the proxy appends the real client IP to `X-Forwarded-For`.
 
-Apply the schema before deploying the admin: `post.first_published_at` is an optional datetime used to preserve the original publication date when an article is unpublished and republished. With production connection credentials configured, review `surrealkit sync --dry-run --no-prune`, then run `surrealkit sync --no-prune --fail-fast`. Sync applies the changed definitions directly. Existing published articles retain their date.
-
 Admin pages and APIs require a valid session, use `no-store`, and are excluded from indexing. Public post routes and APIs expose published posts only. Preview HTML runs in a sandboxed iframe with scripts disabled.
 
 Run the shared and server checks:
@@ -73,4 +64,4 @@ cargo test --locked
 node --test scripts/admin_navigation.test.cjs
 ```
 
-Database tests start isolated local SurrealDB instances and require the `surreal` binary. They do not read or modify the production database.
+Database tests run against in-memory SQLite and never touch a real database.

@@ -1,86 +1,15 @@
 use super::*;
-use std::process::{Child, Command, Stdio};
-use surrealdb::{
-    engine::remote::http::Http,
-    opt::auth::{Database, Root},
-};
 
-struct TestDb {
-    server: Child,
-    db: Surreal<Client>,
-}
-
-impl Drop for TestDb {
-    fn drop(&mut self) {
-        let _ = self.server.kill();
-        let _ = self.server.wait();
-    }
-}
-
-async fn setup() -> TestDb {
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let server = Command::new("surreal")
-        .args([
-            "start",
-            "--bind",
-            &format!("127.0.0.1:{port}"),
-            "--user",
-            "root",
-            "--pass",
-            "root",
-            "memory",
-        ])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut test = TestDb {
-        server,
-        db: Surreal::init(),
-    };
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-    while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "Local test database did not start"
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
-    let root = Surreal::new::<Http>(format!("127.0.0.1:{port}")).await.unwrap();
-    root.signin(Root {
-        username: "root".into(),
-        password: "root".into(),
-    })
-    .await
+fn setup() -> Connection {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+    conn.execute_batch(include_str!("../data/schema.sql")).unwrap();
+    conn.execute(
+        "INSERT INTO author (id, name, email) VALUES ('daniel', 'Daniel Boros', 'info@rust-dd.com')",
+        [],
+    )
     .unwrap();
-    root.use_ns("admin_test").use_db("admin_test").await.unwrap();
-    root.query(include_str!("../../database/schema/author.surql"))
-        .await
-        .unwrap()
-        .check()
-        .unwrap();
-    root.query(include_str!("../../database/schema/post.surql"))
-        .await
-        .unwrap()
-        .check()
-        .unwrap();
-    root.query("CREATE author:daniel SET name = 'Daniel Boros', email = 'info@rust-dd.com'; DEFINE USER blog_svc ON DATABASE PASSWORD 'test' ROLES EDITOR;").await.unwrap().check().unwrap();
-    test.db = Surreal::new::<Http>(format!("127.0.0.1:{port}")).await.unwrap();
-    test.db.use_ns("admin_test").use_db("admin_test").await.unwrap();
-    test.db
-        .signin(Database {
-            namespace: "admin_test".into(),
-            database: "admin_test".into(),
-            username: "blog_svc".into(),
-            password: "test".into(),
-        })
-        .await
-        .unwrap();
-    test
+    conn
 }
 
 fn input() -> PostInput {
@@ -95,53 +24,101 @@ fn input() -> PostInput {
     }
 }
 
-#[tokio::test]
-async fn public_read_hides_drafts_and_unpublished_posts() {
-    let test = setup().await;
-    let post = save(&test.db, None, input()).await.unwrap();
-    let slug = post.slug.clone().unwrap();
-    assert!(crate::data::posts::post_page(&test.db, &slug).await.unwrap().is_none());
-    publish(&test.db, post.id.clone(), true).await.unwrap();
-    assert!(crate::data::posts::post_page(&test.db, &slug).await.unwrap().is_some());
-    publish(&test.db, post.id, false).await.unwrap();
-    assert!(crate::data::posts::post_page(&test.db, &slug).await.unwrap().is_none());
+fn published_slugs(conn: &mut Connection) -> Vec<String> {
+    crate::data::posts::published_posts(conn)
+        .unwrap()
+        .into_iter()
+        .filter_map(|post| post.slug)
+        .collect()
 }
 
-#[tokio::test]
-async fn draft_save_publication_and_deletion_use_the_service_account() {
-    let test = setup().await;
-    let draft = save(&test.db, None, input()).await.unwrap();
+#[test]
+fn public_reads_hide_drafts_and_unpublished_posts() {
+    let mut conn = setup();
+    let post = save(&mut conn, None, input()).unwrap();
+    assert!(published_slugs(&mut conn).is_empty());
+    publish(&mut conn, post.id.clone(), true).unwrap();
+    assert_eq!(published_slugs(&mut conn), ["a-rust-post"]);
+    publish(&mut conn, post.id, false).unwrap();
+    assert!(published_slugs(&mut conn).is_empty());
+}
+
+#[test]
+fn drafts_save_publish_and_delete() {
+    let mut conn = setup();
+    let draft = save(&mut conn, None, input()).unwrap();
     assert!(!draft.is_published);
     assert_eq!(draft.slug.as_deref(), Some("a-rust-post"));
-    assert_eq!(authors(&test.db).await.unwrap().len(), 1);
-    assert_eq!(list(&test.db).await.unwrap().len(), 1);
+    assert_eq!(authors(&mut conn).unwrap().len(), 1);
+    assert_eq!(list(&mut conn).unwrap().len(), 1);
     let mut changed = draft.input.clone();
     changed.body.push_str("\n\nA saved edit.");
-    let saved = save(&test.db, Some(draft.id.clone()), changed.clone()).await.unwrap();
+    let saved = save(&mut conn, Some(draft.id.clone()), changed.clone()).unwrap();
     assert_eq!(saved.input, changed);
     assert!(!saved.is_published);
-    let published = publish(&test.db, draft.id.clone(), true).await.unwrap();
+    let published = publish(&mut conn, draft.id.clone(), true).unwrap();
     assert!(published.is_published);
-    let saved = save(&test.db, Some(draft.id.clone()), changed).await.unwrap();
+    let saved = save(&mut conn, Some(draft.id.clone()), changed).unwrap();
     assert!(saved.is_published);
     assert_eq!(saved.created_at, published.created_at);
-    let unpublished = publish(&test.db, draft.id.clone(), false).await.unwrap();
+    let unpublished = publish(&mut conn, draft.id.clone(), false).unwrap();
     assert!(!unpublished.is_published);
-    let republished = publish(&test.db, draft.id.clone(), true).await.unwrap();
+    let republished = publish(&mut conn, draft.id.clone(), true).unwrap();
     assert_eq!(republished.created_at, published.created_at);
-    delete(&test.db, draft.id.clone()).await.unwrap();
-    assert!(load(&test.db, draft.id).await.is_err());
-    assert!(list(&test.db).await.unwrap().is_empty());
+    delete(&mut conn, draft.id.clone()).unwrap();
+    assert!(load(&mut conn, draft.id).is_err());
+    assert!(list(&mut conn).unwrap().is_empty());
 }
 
-#[tokio::test]
-async fn missing_posts_and_authors_are_rejected_without_creating_records() {
-    let test = setup().await;
-    assert!(publish(&test.db, "missing".into(), true).await.is_err());
-    assert!(delete(&test.db, "missing".into()).await.is_err());
-    assert!(save(&test.db, Some("missing".into()), input()).await.is_err());
+#[test]
+fn renaming_reslugs_and_editing_text_marks_the_content_change() {
+    let mut conn = setup();
+    let post = save(&mut conn, None, input()).unwrap();
+    let content_updated = |conn: &mut Connection| {
+        conn.query_row("SELECT content_updated_at FROM post", [], |row| {
+            row.get::<_, Option<String>>(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(content_updated(&mut conn), None);
+
+    let mut retagged = post.input.clone();
+    retagged.tags = vec!["async".into()];
+    save(&mut conn, Some(post.id.clone()), retagged.clone()).unwrap();
+    assert_eq!(content_updated(&mut conn), None);
+
+    let mut renamed = retagged;
+    renamed.title = "Ünnep: Rust & Zig 🦀".into();
+    renamed.body = "word ".repeat(450);
+    let saved = save(&mut conn, Some(post.id), renamed).unwrap();
+    assert_eq!(saved.slug.as_deref(), Some("unnep-rust-zig-crab"));
+    assert!(content_updated(&mut conn).is_some());
+    let read_time = conn
+        .query_row("SELECT read_time FROM post", [], |row| row.get::<_, u32>(0))
+        .unwrap();
+    assert_eq!(read_time, 2);
+}
+
+#[test]
+fn missing_posts_and_authors_are_rejected_without_creating_records() {
+    let mut conn = setup();
+    assert!(publish(&mut conn, "missing".into(), true).is_err());
+    assert!(delete(&mut conn, "missing".into()).is_err());
+    assert!(save(&mut conn, Some("missing".into()), input()).is_err());
     let mut invalid = input();
     invalid.author_id = "missing".into();
-    assert!(save(&test.db, None, invalid).await.is_err());
-    assert!(list(&test.db).await.unwrap().is_empty());
+    assert!(save(&mut conn, None, invalid).is_err());
+    assert!(list(&mut conn).unwrap().is_empty());
+}
+
+#[test]
+fn slugs_match_surrealdb() {
+    assert_eq!(
+        slug("🦀 Scientific Computing Benchmark: Rust 🦀 vs Zig ⚡ vs the father C"),
+        "crab-scientific-computing-benchmark-rust-crab-vs-zig-zap-vs-the-father-c"
+    );
+    assert_eq!(
+        slug("Tako v0.5.0 → v0.7.1-2: from \"nice router\""),
+        "tako-v0-5-0-v0-7-1-2-from-nice-router"
+    );
 }

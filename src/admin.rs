@@ -23,7 +23,7 @@ use topcoat::{
 };
 
 use self::types::AdminPost;
-use crate::data::db::conn;
+use crate::data::db::db;
 
 /// Admin pages and endpoints are private, uncached and never indexed.
 #[layer("/admin")]
@@ -89,7 +89,7 @@ async fn dashboard(cx: &Cx) -> Result<impl View> {
 
 #[memoize(as_ref)]
 async fn posts(cx: &Cx) -> Result<Vec<AdminPost>> {
-    store::list(&*conn(cx).await).await
+    db(cx).run(store::list).await
 }
 
 #[component]

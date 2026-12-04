@@ -1,46 +1,56 @@
 use std::collections::BTreeSet;
 
-use surrealdb::{Surreal, engine::remote::http::Client};
-use surrealdb_types::{RecordId, SurrealValue};
+use rusqlite::{Connection, OptionalExtension, params};
 use topcoat::Result;
 
 use super::{
+    db::Db,
     markdown::{first_code_block, highlight_code, render_markdown},
-    types::{Post, PostPage, RelatedPosts},
+    types::{Post, PostPage, RelatedPosts, post_columns},
 };
-
-/// Projection for `Post`: datetimes arrive as strings, and `<option<string>>` keeps an unset
-/// `content_updated_at` as NONE instead of the text "NONE" that `<string>` would produce.
-pub const POST_FIELDS: &str = "*, author.*, <string>created_at AS created_at, <string>updated_at AS updated_at, <option<string>>content_updated_at AS content_updated_at";
 
 const SEE_ALSO: usize = 3;
 const SNIPPET_LINES: usize = 20;
 
+fn published(conn: &Connection, body: &str, order: &str) -> Result<Vec<Post>> {
+    let mut statement = conn.prepare_cached(&format!(
+        "SELECT {} FROM post p JOIN author a ON a.id = p.author_id WHERE p.is_published = 1 ORDER BY {order}",
+        post_columns(body)
+    ))?;
+    let posts = statement
+        .query_map([], Post::from_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(posts.into_iter().map(hide_author_email).collect())
+}
+
 /// Every published post, newest first, without bodies: listings never render them.
-pub async fn published_posts(db: &Surreal<Client>) -> Result<Vec<Post>> {
-    let mut query = db
-        .query(format!(
-            "SELECT {POST_FIELDS}, '' AS body FROM post WHERE is_published = true ORDER BY created_at DESC;"
-        ))
-        .await?;
-    let mut posts = query.take::<Vec<Post>>(0)?;
-    posts.iter_mut().for_each(hide_author_email);
-    Ok(posts)
+pub fn published_posts(conn: &mut Connection) -> Result<Vec<Post>> {
+    published(conn, "''", "p.created_at DESC")
+}
+
+/// Every published post with its Markdown body, newest first, for the RSS feed.
+pub fn published_with_bodies(conn: &mut Connection) -> Result<Vec<Post>> {
+    published(conn, "p.body", "p.created_at DESC")
+}
+
+fn published_by_slug(conn: &mut Connection, slug: &str) -> Result<Option<Post>> {
+    let post = conn
+        .prepare_cached(&format!(
+            "SELECT {} FROM post p JOIN author a ON a.id = p.author_id WHERE p.slug = ?1 AND p.is_published = 1",
+            post_columns("p.body")
+        ))?
+        .query_row([slug], Post::from_row)
+        .optional()?;
+    Ok(post.map(hide_author_email))
 }
 
 /// `Ok(None)` when no published post has this slug, so the page can answer with a real 404.
-pub async fn post_page(db: &Surreal<Client>, slug: &str) -> Result<Option<PostPage>> {
-    let mut query = db
-        .query(format!(
-            "SELECT {POST_FIELDS} FROM post WHERE slug = $slug AND is_published = true;"
-        ))
-        .bind(("slug", slug.to_owned()))
-        .await?;
-    let Some(mut post) = query.take::<Vec<Post>>(0)?.into_iter().next() else {
+pub async fn post_page(db: &Db, slug: &str) -> Result<Option<PostPage>> {
+    let slug = slug.to_owned();
+    let Some(mut post) = db.run(move |conn| published_by_slug(conn, &slug)).await? else {
         return Ok(None);
     };
-    hide_author_email(&mut post);
-    let rendered = render_markdown(post.body.clone()).await?;
+    let rendered = render_markdown(std::mem::take(&mut post.body)).await?;
     post.body = rendered.html;
     Ok(Some(PostPage {
         post,
@@ -88,38 +98,36 @@ pub fn related_posts(posts: &[Post], slug: &str) -> RelatedPosts {
 }
 
 /// Highlighted first code block of the newest post, for the home page.
-pub async fn latest_snippet(db: &Surreal<Client>) -> Result<Option<String>> {
-    #[derive(SurrealValue)]
-    struct Latest {
-        body: String,
-        // Projected only because ORDER BY fields must appear in the selection.
-        #[allow(dead_code)]
-        created_at: String,
-    }
-
-    let mut query = db
-        .query("SELECT body, <string>created_at AS created_at FROM post WHERE is_published = true ORDER BY created_at DESC LIMIT 1;")
+pub async fn latest_snippet(db: &Db) -> Result<Option<String>> {
+    let body = db
+        .run(|conn| {
+            Ok(conn
+                .prepare_cached("SELECT body FROM post WHERE is_published = 1 ORDER BY created_at DESC LIMIT 1")?
+                .query_row([], |row| row.get::<_, String>(0))
+                .optional()?)
+        })
         .await?;
-    let Some(latest) = query.take::<Vec<Latest>>(0)?.into_iter().next() else {
-        return Ok(None);
-    };
-    let Some((language, code)) = first_code_block(&latest.body, SNIPPET_LINES) else {
+    let Some((language, code)) = body.and_then(|body| first_code_block(&body, SNIPPET_LINES)) else {
         return Ok(None);
     };
     Ok(Some(highlight_code(&code, &language)?))
 }
 
-pub async fn increment_views(db: &Surreal<Client>, id: String) -> Result<()> {
-    db.query("UPDATE $post SET total_views = total_views + 1 WHERE is_published = true;")
-        .bind(("post", RecordId::new("post", id)))
-        .await?
-        .check()?;
-    Ok(())
+pub async fn increment_views(db: &Db, id: String) -> Result<()> {
+    db.run(move |conn| {
+        conn.execute(
+            "UPDATE post SET total_views = total_views + 1 WHERE id = ?1 AND is_published = 1",
+            params![id],
+        )?;
+        Ok(())
+    })
+    .await
 }
 
 /// Author emails are personal inboxes that no page shows, so they never leave the server.
-fn hide_author_email(post: &mut Post) {
+fn hide_author_email(mut post: Post) -> Post {
     post.author.email.clear();
+    post
 }
 
 #[cfg(test)]

@@ -18,7 +18,7 @@ use topcoat::{
     view::{View, view},
 };
 
-use crate::data::{db::conn, github, posts, types::Post};
+use crate::data::{db::db, github, posts, types::Post};
 
 /// Wraps every public page: pages render their own search bar, sidebar and `<main>` inside it.
 #[layout("/(site)")]
@@ -36,7 +36,7 @@ pub async fn site(cx: &Cx, slot: Slot<'_>) -> Result<impl View> {
 
 #[memoize(as_ref)]
 async fn published(cx: &Cx) -> Result<Vec<Post>> {
-    posts::published_posts(&*conn(cx).await).await
+    db(cx).run(posts::published_posts).await
 }
 
 #[memoize]

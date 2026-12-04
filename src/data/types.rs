@@ -1,9 +1,9 @@
+use rusqlite::Row;
 use serde::{Deserialize, Serialize};
-use surrealdb_types::{RecordId, SurrealValue};
 
-#[derive(Debug, Clone, Serialize, Deserialize, SurrealValue, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Author {
-    pub id: RecordId,
+    pub id: String,
     pub name: String,
     pub email: String,
     pub bio: Option<String>,
@@ -12,31 +12,17 @@ pub struct Author {
     pub github: Option<String>,
 }
 
-impl Default for Author {
-    fn default() -> Self {
-        Self {
-            id: RecordId::new("author", "0"),
-            name: String::new(),
-            email: String::new(),
-            bio: None,
-            linkedin: None,
-            twitter: None,
-            github: None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, SurrealValue, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Post {
-    pub id: RecordId,
+    pub id: String,
     pub title: String,
     pub summary: String,
     pub body: String,
     pub tags: Vec<String>,
     pub topic: Option<String>,
     pub author: Author,
-    pub read_time: usize,
-    pub total_views: usize,
+    pub read_time: u32,
+    pub total_views: u32,
     pub slug: Option<String>,
     pub created_at: String,
     pub updated_at: String,
@@ -47,7 +33,46 @@ pub struct Post {
     pub show_cta: bool,
 }
 
+/// Columns `Post::from_row` reads, in order; `body` is a parameter so listings can skip it.
+pub fn post_columns(body: &str) -> String {
+    format!(
+        "p.id, p.title, p.summary, {body}, p.tags, p.topic, p.read_time, p.total_views, p.slug, p.created_at, \
+         p.updated_at, p.content_updated_at, p.is_published, p.header_image, p.show_cta, \
+         a.id, a.name, a.email, a.bio, a.linkedin, a.twitter, a.github"
+    )
+}
+
 impl Post {
+    pub fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        let tags = row.get::<_, String>(4)?;
+        Ok(Self {
+            id: row.get(0)?,
+            title: row.get(1)?,
+            summary: row.get(2)?,
+            body: row.get(3)?,
+            tags: serde_json::from_str::<Vec<String>>(&tags).unwrap_or_default(),
+            topic: row.get(5)?,
+            read_time: row.get(6)?,
+            total_views: row.get(7)?,
+            slug: row.get(8)?,
+            created_at: row.get(9)?,
+            updated_at: row.get(10)?,
+            content_updated_at: row.get(11)?,
+            is_published: row.get(12)?,
+            header_image: row.get(13)?,
+            show_cta: row.get(14)?,
+            author: Author {
+                id: row.get(15)?,
+                name: row.get(16)?,
+                email: row.get(17)?,
+                bio: row.get(18)?,
+                linkedin: row.get(19)?,
+                twitter: row.get(20)?,
+                github: row.get(21)?,
+            },
+        })
+    }
+
     /// `created_at` formatted for display, e.g. "Oct 1, 2024".
     pub fn published_on(&self) -> String {
         display_date(&self.created_at).unwrap_or_else(|| self.created_at.clone())
@@ -69,7 +94,7 @@ fn display_date(timestamp: &str) -> Option<String> {
 impl Default for Post {
     fn default() -> Self {
         Self {
-            id: RecordId::new("post", "0"),
+            id: String::new(),
             title: String::new(),
             summary: String::new(),
             body: String::new(),

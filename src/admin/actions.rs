@@ -15,7 +15,7 @@ use super::{
     store,
     types::{EditorForm, PostInput},
 };
-use crate::data::db::conn;
+use crate::data::db::db;
 
 /// A save or delete that failed, carried back into the editor with what was submitted.
 pub struct Rejected {
@@ -36,14 +36,15 @@ async fn save(cx: &Cx, Form(form): Form<EditorForm>) -> Result<SeeOther> {
     let mut saved = None::<String>;
     let result = async {
         auth::require_mutation(cx)?;
-        let db = conn(cx).await;
-        let post = store::save(&db, id.clone(), input.clone()).await?;
+        let (id, input) = (id.clone(), input.clone());
+        let post = db(cx).run(move |conn| store::save(conn, id, input)).await?;
         saved = Some(post.id.clone());
-        match form.intent.as_str() {
-            "publish" => store::publish(&db, post.id, true).await,
-            "unpublish" => store::publish(&db, post.id, false).await,
-            _ => Ok(post),
-        }
+        let published = match form.intent.as_str() {
+            "publish" => true,
+            "unpublish" => false,
+            _ => return Ok(post),
+        };
+        db(cx).run(move |conn| store::publish(conn, post.id, published)).await
     }
     .await;
 
@@ -80,7 +81,8 @@ struct DeleteForm {
 async fn delete(cx: &Cx, Form(form): Form<DeleteForm>) -> Result<SeeOther> {
     let result = async {
         auth::require_mutation(cx)?;
-        store::delete(&*conn(cx).await, form.id.clone()).await
+        let id = form.id.clone();
+        db(cx).run(move |conn| store::delete(conn, id)).await
     }
     .await;
     match result {

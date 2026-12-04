@@ -14,7 +14,7 @@ use super::{
 };
 use crate::{
     authors::AUTHORS,
-    data::{db::conn, posts::latest_snippet},
+    data::{db::db, posts::latest_snippet},
     search, seo,
     topics::TOPICS,
 };
@@ -132,7 +132,7 @@ async fn home(cx: &Cx) -> Result<impl View> {
 
 #[memoize(as_ref)]
 async fn snippet(cx: &Cx) -> Result<Option<String>> {
-    latest_snippet(&*conn(cx).await).await
+    latest_snippet(db(cx)).await
 }
 
 /// Latest post, modules and the post list, re-rendered on the server as the search changes.

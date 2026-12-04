@@ -82,12 +82,12 @@ pub const PROJECTS: &[OssProject] = &[
     },
     OssProject {
         name: "blog",
-        description: "Blog engine written in Rust, powered by Topcoat and SurrealDB.",
+        description: "Blog engine written in Rust, powered by Topcoat and SQLite.",
         url: "https://github.com/rust-dd/blog",
         github_repo: "rust-dd/blog",
         stars: 18,
         language: "Rust",
-        topics: &["blog", "topcoat", "surrealdb"],
+        topics: &["blog", "topcoat", "sqlite"],
     },
     OssProject {
         name: "google-calendar-cli",

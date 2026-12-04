@@ -17,7 +17,7 @@ use super::{
     store,
     types::{AdminAuthor, AdminPost, PostInput},
 };
-use crate::data::db::conn;
+use crate::data::db::db;
 
 path_param!(id);
 
@@ -50,10 +50,15 @@ fn notice(cx: &Cx) -> Option<&'static str> {
 }
 
 async fn load(cx: &Cx, id: Option<&str>) -> Result<(Vec<AdminAuthor>, Option<AdminPost>)> {
-    let db = conn(cx).await;
-    let authors = store::authors(&db).await?;
+    let authors = db(cx).run(store::authors).await?;
     let post = match id {
-        Some(id) => match store::load(&db, id.to_owned()).await {
+        Some(id) => match db(cx)
+            .run({
+                let id = id.to_owned();
+                move |conn| store::load(conn, id)
+            })
+            .await
+        {
             Ok(post) => Some(post),
             Err(error) if auth::public(&error).status.as_u16() == 404 => return Err(not_found().into()),
             Err(error) => return Err(error),

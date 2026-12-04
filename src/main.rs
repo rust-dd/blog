@@ -1,6 +1,9 @@
 use std::env;
 
-use blog::{app, data::db};
+use blog::{
+    app,
+    data::{db, import},
+};
 use tokio::net::TcpListener;
 
 #[tokio::main]
@@ -15,7 +18,11 @@ async fn main() {
         tracing::warn!("There is no corresponding .env file");
     }
 
-    let db = db::connect().await.expect("failed to connect to surrealdb");
+    let path = env::var("DATABASE_PATH").unwrap_or_else(|_| "blog.db".into());
+    let db = db::Db::open(&path).expect("failed to open the database");
+    if let Err(error) = import::import_from_surreal(&db).await {
+        tracing::error!("importing from SurrealDB failed: {error}");
+    }
     let router = app::router(db).expect("failed to build the router");
 
     // `IP` is the variable the Railway service already sets; `HOST` is Topcoat's.

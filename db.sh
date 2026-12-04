@@ -1,3 +1,0 @@
-#!/bin/sh
-
-surreal start --log info --user root --pass root --bind 127.0.0.1:8000 surrealkv:rustblog.db

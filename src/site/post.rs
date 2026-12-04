@@ -1,4 +1,3 @@
-use surrealdb_types::RecordIdKey;
 use topcoat::{
     Result,
     context::{Cx, memoize},
@@ -16,7 +15,7 @@ use super::{
 use crate::{
     authors,
     data::{
-        db::conn,
+        db::db,
         posts::{increment_views, post_page, related_posts},
         types::{Post, PostPage},
     },
@@ -28,7 +27,7 @@ path_param!(id);
 
 #[memoize(as_ref)]
 async fn current(cx: &Cx) -> Result<Option<PostPage>> {
-    post_page(&*conn(cx).await, slug(cx)).await
+    post_page(db(cx), slug(cx)).await
 }
 
 async fn metadata(cx: &Cx) -> Result<Metadata> {
@@ -87,7 +86,7 @@ async fn show_post(cx: &Cx) -> Result<impl View> {
 /// Counted from the browser so prefetches and crawlers rendering the page don't inflate views.
 #[route(POST "/api/posts/{id}/views")]
 async fn count_view(cx: &Cx) -> Result<StatusCode> {
-    increment_views(&*conn(cx).await, id(cx).to_owned()).await?;
+    increment_views(db(cx), id(cx).to_owned()).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -100,10 +99,7 @@ async fn article(cx: &Cx, page: &PostPage) -> Result<impl View> {
         Ok(posts) => related_posts(posts, post.slug.as_deref().unwrap_or_default()),
         Err(_) => Default::default(),
     };
-    let view_url = match &post.id.key {
-        RecordIdKey::String(id) if cfg!(not(debug_assertions)) => Some(format!("/api/posts/{id}/views")),
-        _ => None,
-    };
+    let view_url = cfg!(not(debug_assertions)).then(|| format!("/api/posts/{}/views", post.id));
 
     Ok(view! {
         <div class="reading-progress"></div>
