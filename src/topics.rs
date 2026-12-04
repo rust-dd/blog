@@ -49,9 +49,11 @@ mod tests {
     #[test]
     fn topic_names_are_unique_snake_case_identifiers() {
         let mut names: Vec<&str> = TOPICS.iter().map(|topic| topic.name).collect();
-        assert!(names
-            .iter()
-            .all(|name| !name.is_empty() && name.chars().all(|ch| ch.is_ascii_lowercase() || ch == '_')));
+        assert!(
+            names
+                .iter()
+                .all(|name| !name.is_empty() && name.chars().all(|ch| ch.is_ascii_lowercase() || ch == '_'))
+        );
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), TOPICS.len());

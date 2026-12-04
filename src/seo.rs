@@ -1,15 +1,20 @@
-use dioxus::prelude::*;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
+use topcoat::{
+    Result,
+    context::{AsyncCxFn, BoxCxFn, Cx, try_context},
+    metadata::{Image, Metadata, OpenGraph, OpenGraphType, Robots, Twitter, TwitterCard, Url},
+    view::{Unescaped, View, component, view},
+};
 
-use crate::ssr::types::Post;
+use crate::data::types::Post;
 
 pub const SITE_NAME: &str = "Rust-DD";
 pub const HOME_TITLE: &str = "Rust-DD: Practical Rust Engineering Blog & Consulting";
 pub const SITE_DESCRIPTION: &str = "Practical Rust engineering notes on async, SIMD, CUDA, embedded and quant finance, backed by benchmarks and code. Plus open-source crates and Rust consulting.";
 pub const SITE_URL: &str = "https://rust-dd.com";
 pub const DEFAULT_OG_IMAGE: &str = "https://rust-dd.com/og-image.png";
-const DEFAULT_OG_IMAGE_WIDTH: &str = "1200";
-const DEFAULT_OG_IMAGE_HEIGHT: &str = "637";
+const DEFAULT_OG_IMAGE_WIDTH: u32 = 1200;
+const DEFAULT_OG_IMAGE_HEIGHT: u32 = 637;
 const DEFAULT_OG_IMAGE_ALT: &str = "rust-dd wordmark above Ferris the Rust crab";
 const LOGO_URL: &str = "https://rust-dd.com/logo.png";
 pub const X_HANDLE: &str = "@rust_dd";
@@ -44,7 +49,7 @@ pub fn page_title(title: &str) -> String {
 
 /// Collapses whitespace and cuts at a word boundary, since search snippets stop around 160 characters.
 pub fn meta_description(text: &str) -> String {
-    let words: Vec<&str> = text.split_whitespace().collect();
+    let words = text.split_whitespace().collect::<Vec<_>>();
     let full = words.join(" ");
     if full.chars().count() <= MAX_DESCRIPTION_CHARS {
         return full;
@@ -65,54 +70,85 @@ pub fn meta_description(text: &str) -> String {
     format!("{}…", cut.trim_end_matches(|c: char| c.is_ascii_punctuation()))
 }
 
-#[component]
-pub fn PageMeta(
-    #[props(into)] title: String,
-    #[props(into)] description: String,
-    /// Site-relative path of the page, e.g. `/projects`.
-    #[props(into)]
-    path: String,
-    #[props(into, default = "website".to_string())] og_type: String,
-    /// Falls back to the site-wide share image.
-    image: Option<String>,
-    #[props(default)] noindex: bool,
-) -> Element {
-    let url = absolute_url(&path);
-    let custom_image = image.is_some();
-    let image = image.unwrap_or_else(|| DEFAULT_OG_IMAGE.to_string());
+/// Site-wide defaults the root layout attaches; pages replace the fields they set.
+pub fn site_defaults() -> Metadata {
+    Metadata::new()
+        .title(SITE_NAME)
+        .description(SITE_DESCRIPTION)
+        .canonical(Url::Current)
+        .theme_color("#1A1210")
+        .open_graph(
+            OpenGraph::new().site_name(SITE_NAME).image(
+                Image::new(DEFAULT_OG_IMAGE)
+                    .size(DEFAULT_OG_IMAGE_WIDTH, DEFAULT_OG_IMAGE_HEIGHT)
+                    .alt(DEFAULT_OG_IMAGE_ALT),
+            ),
+        )
+        .twitter(
+            Twitter::new()
+                .card(TwitterCard::SummaryLargeImage)
+                .site(X_HANDLE)
+                .creator(X_HANDLE),
+        )
+}
 
-    rsx! {
-        document::Title { "{title}" }
-        document::Meta { name: "description", content: "{description}" }
-        if noindex {
-            document::Meta { name: "robots", content: "noindex" }
-        } else {
-            document::Link { rel: "canonical", href: "{url}" }
-        }
-        document::Meta { property: "og:type", content: "{og_type}" }
-        document::Meta { property: "og:title", content: "{title}" }
-        document::Meta { property: "og:description", content: "{description}" }
-        document::Meta { property: "og:url", content: "{url}" }
-        document::Meta { property: "og:image", content: "{image}" }
-        if custom_image {
-            document::Meta { property: "og:image:alt", content: "{title}" }
-        } else {
-            document::Meta { property: "og:image:width", content: DEFAULT_OG_IMAGE_WIDTH }
-            document::Meta { property: "og:image:height", content: DEFAULT_OG_IMAGE_HEIGHT }
-            document::Meta { property: "og:image:alt", content: DEFAULT_OG_IMAGE_ALT }
-        }
-        document::Meta { name: "twitter:card", content: "summary_large_image" }
+/// An indexable page with its own title and description.
+pub fn page(title: impl Into<String>, description: impl Into<String>) -> Metadata {
+    Metadata::new()
+        .title(page_title(&title.into()))
+        .description(description.into())
+}
+
+/// A page search engines should skip, such as an error page.
+pub fn hidden(title: impl Into<String>, description: impl Into<String>) -> Metadata {
+    page(title, description)
+        .no_canonical()
+        .robots(Robots::new().index(false))
+}
+
+/// A post page, previewed as an article with its header image when it has one.
+pub fn article(post: &Post) -> Metadata {
+    let mut open_graph = OpenGraph::new().kind(OpenGraphType::Article);
+    if let Some(image) = &post.header_image {
+        open_graph = open_graph.image(Image::new(image.clone()).alt(post.title.clone()));
+    }
+    let metadata = page(post.title.clone(), meta_description(&post.summary)).open_graph(open_graph);
+    if post.is_published {
+        metadata
+    } else {
+        metadata.no_canonical().robots(Robots::new().index(false))
+    }
+}
+
+/// `<meta property=…>` tags a page computes per request, such as an article's dates.
+pub struct HeadTags(BoxCxFn<Result<Vec<(&'static str, String)>>>);
+
+impl HeadTags {
+    pub fn new(tags: impl AsyncCxFn<Result<Vec<(&'static str, String)>>>) -> Self {
+        Self(BoxCxFn::new(tags))
     }
 }
 
 #[component]
-pub fn JsonLd(value: Value) -> Element {
-    // SSR writes script text unescaped, so a `</script>` inside a post title would end the tag early.
-    let json = value.to_string().replace('<', "\\u003c");
+pub async fn head_tags(cx: &Cx) -> Result<impl View> {
+    let tags = match try_context::<HeadTags>(cx) {
+        Some(tags) => tags.0.call(cx).await?,
+        None => Vec::new(),
+    };
+    Ok(view! {
+        for (property, content) in tags {
+            <meta property=(property) content=(content)>
+        }
+    })
+}
 
-    rsx! {
-        document::Script { r#type: "application/ld+json", "{json}" }
-    }
+#[component]
+pub async fn json_ld(cx: &Cx, value: Value) -> Result<impl View> {
+    // Script text is not HTML-escaped, so a `</script>` inside a post title would end the tag early.
+    let json = value.to_string().replace('<', "\\u003c");
+    Ok(view! {
+        <script type="application/ld+json">(Unescaped::new_unchecked(json))</script>
+    })
 }
 
 fn organization() -> Value {
@@ -165,22 +201,22 @@ pub fn person_graph() -> Value {
 
 pub fn blog_posting(post: &Post, url: &str, image: &str) -> Value {
     let author = &post.author;
-    let profiles: Vec<&str> = [&author.linkedin, &author.github, &author.twitter]
+    let profiles = [&author.linkedin, &author.github, &author.twitter]
         .into_iter()
         .flatten()
         .map(String::as_str)
-        .collect();
+        .collect::<Vec<_>>();
     let mut person = json!({ "@type": "Person", "name": author.name });
     if let Some(profile) = profiles.first() {
         person["url"] = json!(profile);
         person["sameAs"] = json!(profiles);
     }
-    let keywords: Vec<&str> = post
+    let keywords = post
         .tags
         .iter()
         .map(|tag| tag.trim())
         .filter(|tag| !tag.is_empty())
-        .collect();
+        .collect::<Vec<_>>();
 
     json!({
         "@context": "https://schema.org",

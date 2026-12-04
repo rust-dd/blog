@@ -4,25 +4,17 @@ A blog engine written in Rust, powered by SurrealDB. This project runs [https://
 
 ## Stack
 
-- Dioxus `0.7.x` (fullstack + router)
-- Axum `0.8`
+- [Topcoat](https://github.com/tokio-rs/topcoat) `0.12` (server-rendered pages, shards for live search and the admin preview, no WebAssembly)
 - SurrealDB `3.x`
-- TailwindCSS
+- TailwindCSS (prebuilt into `assets/tailwind.css`)
 
 ## Local Development
 
 ### Prerequisites
 
-- [Rust](https://www.rust-lang.org/tools/install)
-- [Dioxus CLI](https://dioxuslabs.com/learn/0.7/getting_started/)
+- [Rust](https://www.rust-lang.org/tools/install) 1.99 or newer
+- [Topcoat CLI](https://github.com/tokio-rs/topcoat): `cargo install topcoat-cli --locked`
 - [SurrealDB](https://surrealdb.com/install)
-- [Node.js / npm](https://nodejs.org/)
-
-Install Dioxus CLI:
-
-```bash
-cargo install dioxus-cli
-```
 
 Prepare the database (schema lives in `database/schema/`, managed by [surrealkit](https://github.com/surrealdb/surrealkit)):
 
@@ -32,27 +24,27 @@ cargo binstall surrealkit
 surrealkit sync
 ```
 
-Install frontend tooling:
+Run the dev server, which rebuilds, bundles assets and reloads the browser on every change:
 
 ```bash
-npm install
+topcoat dev
 ```
 
-Run Dioxus fullstack dev server with Subsecond hotpatch:
+The server listens on `HOST`/`PORT` (`127.0.0.1:3000` by default) and reads the `SURREAL_*` variables from `.env`. Point them at a local database before running it: the committed setup targets production.
+
+After changing classes, regenerate the stylesheet with the Tailwind v3 standalone CLI, which bundles `@tailwindcss/typography`:
 
 ```bash
-dx serve --web --hotpatch
+tailwindcss -i tailwind.css -o assets/tailwind.css
 ```
-
-`dx` automatically compiles Tailwind when `tailwind.css` exists in the project root.
 
 ## Build
 
-Bundle app:
-
 ```bash
-dx bundle --web --release
+topcoat asset bundle --release
 ```
+
+This builds `target/release/blog` and writes its asset bundle to `target/release/assets`. Deploy both together with `public/`, which the server serves from its working directory. The `Dockerfile` does exactly that.
 
 ## Blog admin
 
@@ -68,7 +60,7 @@ Set the generated `ADMIN_PASSWORD_HASH` and `ADMIN_SESSION_SECRET` in Railway's 
 
 To keep a retrievable copy of the password, save it as a normal, unsealed `ADMIN_PASSWORD` variable in the production `blog` service. You can reveal it later on Railway's Variables tab. Authentication uses `ADMIN_PASSWORD_HASH`; the plaintext copy is never read by the app or sent to the browser.
 
-For local development, set `ADMIN_ORIGIN=http://127.0.0.1:8080` to match your dev server URL. HTTPS and secure cookies are required for all other hosts. Keep credentials out of git; local `*.env` files are ignored. `ADMIN_TRUST_PROXY=true` enables per-client throttling behind a trusted reverse proxy; enable it only when the app cannot be reached directly and the proxy appends the real client IP to `X-Forwarded-For`.
+For local development, set `ADMIN_ORIGIN=http://127.0.0.1:3000` to match your dev server URL. HTTPS and secure cookies are required for all other hosts. Keep credentials out of git; local `*.env` files are ignored. `ADMIN_TRUST_PROXY=true` enables per-client throttling behind a trusted reverse proxy; enable it only when the app cannot be reached directly and the proxy appends the real client IP to `X-Forwarded-For`.
 
 Apply the schema before deploying the admin: `post.first_published_at` is an optional datetime used to preserve the original publication date when an article is unpublished and republished. With production connection credentials configured, review `surrealkit sync --dry-run --no-prune`, then run `surrealkit sync --no-prune --fail-fast`. Sync applies the changed definitions directly. Existing published articles retain their date.
 
@@ -78,9 +70,7 @@ Run the shared and server checks:
 
 ```bash
 cargo test --locked
-cargo test --locked --features server
-cargo check --locked --features web --target wasm32-unknown-unknown
 node --test scripts/admin_navigation.test.cjs
 ```
 
-Server tests start isolated local SurrealDB instances and require the `surreal` binary. They do not read or modify the production database.
+Database tests start isolated local SurrealDB instances and require the `surreal` binary. They do not read or modify the production database.

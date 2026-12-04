@@ -1,19 +1,23 @@
 (() => {
   if (window.rdAdminNavigation) return;
   window.rdAdminNavigation = true;
-  const key = '__rdAdminIndex';
-  const push = history.pushState.bind(history);
-  const replace = history.replaceState.bind(history);
-  let index = history.state?.[key] ?? 0;
-  let restoring = null;
-  let navigationPending = false;
-  let restoreWaiters = [];
+  let dirty = false;
   let confirmation = null;
 
-  window.rdAdminConfirm = kind => {
+  const editor = document.querySelector('[data-admin-editor]');
+  const status = document.querySelector('[data-admin-status]');
+
+  function markDirty(event) {
+    const field = event.target;
+    if (!editor || !field || field.form !== editor || dirty) return;
+    dirty = true;
+    if (status) status.textContent = 'Unsaved changes';
+  }
+
+  function confirm(kind) {
     if (confirmation) return confirmation;
     const dialog = document.getElementById('admin-unsaved-dialog');
-    if (!dialog) return Promise.resolve(false);
+    if (!dialog) return Promise.resolve(true);
     const stay = document.getElementById('admin-unsaved-stay');
     const leave = document.getElementById('admin-unsaved-leave');
     leave.textContent = kind === 'signout' ? 'Sign out without saving' : 'Leave without saving';
@@ -36,78 +40,47 @@
       dialog.showModal();
     });
     return confirmation;
-  };
-
-  function tagged(state, position) {
-    const copy = Array.isArray(state) ? Object.assign(state.slice(), state) : { ...state };
-    copy[key] = position;
-    return copy;
   }
 
-  replace(tagged(history.state, index), '', location.href);
-  history.pushState = (state, title, url) => {
-    const next = index + 1;
-    push(tagged(state, next), title, url);
-    index = next;
-  };
-  history.replaceState = (state, title, url) => replace(tagged(state, index), title, url);
-
-  window.addEventListener('popstate', event => {
-    const next = event.state?.[key];
-    if (!Number.isInteger(next)) return;
-    if (restoring !== null) {
-      event.stopImmediatePropagation();
-      if (next === restoring) {
-        restoring = null;
-        const waiting = restoreWaiters;
-        restoreWaiters = [];
-        waiting.forEach(resolve => resolve());
-      }
-      else history.go(restoring - next);
-      return;
-    }
-    if (window.rdAdminDirty && next !== index) {
-      event.stopImmediatePropagation();
-      restoring = index;
-      history.go(index - next);
-      if (navigationPending || confirmation) return;
-      navigationPending = true;
-      window.rdAdminConfirm('leave').then(async accepted => {
-        if (restoring !== null) await new Promise(resolve => restoreWaiters.push(resolve));
-        navigationPending = false;
-        if (accepted) {
-          window.rdAdminDirty = false;
-          history.go(next - index);
-        }
-      });
-      return;
-    }
-    index = next;
-    window.rdAdminDirty = false;
-  }, true);
+  document.addEventListener('input', markDirty, true);
+  document.addEventListener('change', markDirty, true);
 
   window.addEventListener('beforeunload', event => {
-    if (window.rdAdminDirty) {
+    if (dirty) {
       event.preventDefault();
       event.returnValue = '';
     }
   });
+
   document.addEventListener('click', event => {
     const anchor = event.target.closest?.('a');
-    if (!window.rdAdminDirty || !anchor || anchor.target === '_blank' || anchor.hasAttribute('download')
+    if (!dirty || !anchor || anchor.target === '_blank' || anchor.hasAttribute('download')
         || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    if (navigationPending || confirmation) return;
-    navigationPending = true;
-    window.rdAdminConfirm('leave').then(accepted => {
-      navigationPending = false;
-      if (accepted) {
-        window.rdAdminDirty = false;
-        anchor.click();
-      }
+    confirm('leave').then(accepted => {
+      if (!accepted) return;
+      dirty = false;
+      location.href = anchor.href;
     });
   }, true);
+
+  document.addEventListener('submit', event => {
+    const form = event.target;
+    if (form === editor || form.hasAttribute('data-admin-delete')) {
+      dirty = false;
+      return;
+    }
+    const kind = form.getAttribute('data-admin-leave');
+    if (!dirty || !kind) return;
+    event.preventDefault();
+    confirm(kind).then(accepted => {
+      if (!accepted) return;
+      dirty = false;
+      form.submit();
+    });
+  }, true);
+
   document.addEventListener('keydown', event => {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
       const button = document.getElementById('admin-save');
