@@ -1,19 +1,24 @@
-# Stage 1: Build
 # Pinned stable toolchain: a floating nightly can stop compiling a dependency overnight.
-FROM rust:1.99-alpine AS builder
+FROM rust:1.99-alpine AS chef
 
-RUN apk update && \
-    apk add --no-cache bash curl libc-dev clang openssl-dev openssl-libs-static pkgconfig
-
-RUN cargo install topcoat-cli --locked --version 0.12.1
+RUN apk add --no-cache bash curl libc-dev clang openssl-dev openssl-libs-static pkgconfig
+RUN cargo install cargo-chef --locked --version 0.1.78 && \
+    cargo install topcoat-cli --locked --version 0.12.1
 
 WORKDIR /work
-COPY . .
 
+FROM chef AS planner
+COPY . .
+RUN cargo chef prepare --recipe-path recipe.json
+
+# Dependencies build in their own layer, so a code-only change reuses it from the build cache.
+FROM chef AS builder
+COPY --from=planner /work/recipe.json recipe.json
+RUN cargo chef cook --release --recipe-path recipe.json
+COPY . .
 # Builds the release binary and writes the asset bundle next to it, in target/release/assets.
 RUN topcoat asset bundle --release
 
-# Stage 2: Runtime
 FROM alpine:3.22 AS runner
 
 RUN apk add --no-cache ca-certificates
@@ -27,6 +32,8 @@ COPY --from=builder /work/public /app/public
 ENV RUST_LOG="info"
 ENV HOST="0.0.0.0"
 ENV PORT="8080"
+# The service sees every host core; a few workers serve this traffic with less memory.
+ENV TOKIO_WORKER_THREADS="4"
 
 EXPOSE 8080
 ENTRYPOINT ["/app/blog"]

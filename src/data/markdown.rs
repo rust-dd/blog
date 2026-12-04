@@ -10,16 +10,17 @@ use topcoat::Result;
 
 use super::types::Section;
 
+mod worker;
+
+pub use worker::{process_markdown, render_markdown};
+
+#[derive(Clone)]
 pub struct RenderedMarkdown {
     pub html: String,
     pub sections: Vec<Section>,
 }
 
-pub async fn process_markdown(markdown: String) -> Result<String> {
-    Ok(render_markdown(markdown).await?.html)
-}
-
-pub async fn render_markdown(markdown: String) -> Result<RenderedMarkdown> {
+fn render(markdown: String) -> Result<RenderedMarkdown> {
     struct MathEventProcessor {
         display_style_opts: katex::Opts,
     }

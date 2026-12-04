@@ -23,7 +23,7 @@ rss = { version = "2.0.9" }
 serde = { version = "1.0.204", features = ["derive"] }
 serde_json = "1"
 sha2 = { version = "0.10" }
-surrealdb = { version = "3", features = ["protocol-http"] }
+surrealdb = { version = "3", default-features = false, features = ["protocol-http", "rustls"] }
 surrealdb-types = "3"
 syntect = { version = "5.2.0", default-features = false, features = ["default-fancy", "html", "parsing", "plist-load", "regex-fancy", "yaml-load"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
