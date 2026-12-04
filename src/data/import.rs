@@ -2,6 +2,7 @@
 
 use std::env;
 
+use base64::Engine;
 use chrono::{DateTime, SecondsFormat, Utc};
 use rusqlite::{Connection, params};
 use serde::Deserialize;
@@ -14,6 +15,11 @@ const POSTS: &str = "SELECT record::id(id) AS id, title, summary, body, slug, ta
      read_time, total_views, <string>created_at AS created_at, <option<string>>first_published_at AS first_published_at, \
      <string>updated_at AS updated_at, <option<string>>content_updated_at AS content_updated_at, is_published, \
      header_image, show_cta FROM post;";
+
+#[derive(Deserialize)]
+struct Signin {
+    token: String,
+}
 
 #[derive(Deserialize)]
 struct Answer<T> {
@@ -66,24 +72,37 @@ pub async fn import_from_surreal(db: &Db) -> Result<()> {
         return Ok(());
     }
     let protocol = env::var("SURREAL_PROTOCOL").unwrap_or_else(|_| "http".into());
-    let (user, pass) = match (env::var("SURREAL_ROOT_USER"), env::var("SURREAL_ROOT_PASS")) {
-        (Ok(user), Ok(pass)) => (user, pass),
-        _ => (env::var("SURREAL_USER")?, env::var("SURREAL_PASS")?),
-    };
+    let ns = env::var("SURREAL_NS").unwrap_or_else(|_| "rustblog".into());
+    let db_name = env::var("SURREAL_DB").unwrap_or_else(|_| "rustblog".into());
     let client = reqwest::Client::new();
+    // The database-level service user is what the old app signed in with; root is the local fallback.
+    let auth = match (env::var("SURREAL_USER"), env::var("SURREAL_PASS")) {
+        (Ok(user), Ok(pass)) => {
+            let signin = client
+                .post(format!("{protocol}://{host}/signin"))
+                .header("Accept", "application/json")
+                .json(&serde_json::json!({ "ns": ns, "db": db_name, "user": user, "pass": pass }))
+                .send()
+                .await?
+                .error_for_status()?
+                .json::<Signin>()
+                .await?;
+            format!("Bearer {}", signin.token)
+        }
+        _ => {
+            let user = env::var("SURREAL_ROOT_USER")?;
+            let pass = env::var("SURREAL_ROOT_PASS")?;
+            let credentials = base64::engine::general_purpose::STANDARD.encode(format!("{user}:{pass}"));
+            format!("Basic {credentials}")
+        }
+    };
     let query = |sql: &'static str| {
         client
             .post(format!("{protocol}://{host}/sql"))
-            .basic_auth(&user, Some(&pass))
+            .header("Authorization", &auth)
             .header("Accept", "application/json")
-            .header(
-                "Surreal-NS",
-                env::var("SURREAL_NS").unwrap_or_else(|_| "rustblog".into()),
-            )
-            .header(
-                "Surreal-DB",
-                env::var("SURREAL_DB").unwrap_or_else(|_| "rustblog".into()),
-            )
+            .header("Surreal-NS", &ns)
+            .header("Surreal-DB", &db_name)
             .body(sql)
             .send()
     };
