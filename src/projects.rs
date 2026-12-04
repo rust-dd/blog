@@ -114,14 +114,6 @@ pub const AMNEZIA: Project = Project {
 pub const EXPERIMENTS: &[Project] = &[
     AMNEZIA,
     Project {
-        name: "doom.rust-dd",
-        kind: "Browser game",
-        description: "DOOM in the browser, rebuilt with Rust and Bevy on Freedoom.",
-        url: "https://doom.rust-dd.com",
-        action: "Play",
-        repository: None,
-    },
-    Project {
         name: "ito",
         kind: "Terminal app",
         description: "Browse, configure and plot the stochastic processes in stochastic-rs from a terminal UI.",
@@ -130,12 +122,3 @@ pub const EXPERIMENTS: &[Project] = &[
         repository: None,
     },
 ];
-
-pub const PAUSED: &[Project] = &[Project {
-    name: "shrtn.ink",
-    kind: "URL shortener",
-    description: "URL shortening with QR codes, click analytics, a REST API, an MCP server and webhooks. The service is temporarily paused while we work on fixes.",
-    url: "https://shrtn.ink",
-    action: "Website",
-    repository: None,
-}];

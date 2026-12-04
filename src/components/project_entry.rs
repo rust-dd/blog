@@ -6,7 +6,6 @@ use crate::projects::Project;
 pub fn ProjectEntry(
     project: &'static Project,
     #[props(default)] stars: Option<u32>,
-    #[props(default)] paused: bool,
 ) -> Element {
     rsx! {
         article {
@@ -21,12 +20,8 @@ pub fn ProjectEntry(
                         aria_label: "Link to {project.name}",
                         "§"
                     }
-                    if paused {
+                    a { href: project.url, rel: "noopener noreferrer", target: "_blank",
                         "{project.name}"
-                    } else {
-                        a { href: project.url, rel: "noopener noreferrer", target: "_blank",
-                            "{project.name}"
-                        }
                     }
                 }
                 p { class: "project-meta",
@@ -37,27 +32,22 @@ pub fn ProjectEntry(
                 }
             }
             div { class: "project-body",
-                if paused {
-                    p { class: "project-status", "Temporarily paused" }
-                }
                 p { class: "project-description", "{project.description}" }
-                if !paused {
-                    p { class: "project-links",
+                p { class: "project-links",
+                    a {
+                        href: project.url,
+                        rel: "noopener noreferrer",
+                        target: "_blank",
+                        aria_label: "{project.action}: {project.name}",
+                        "{project.action}"
+                    }
+                    if let Some(repository) = project.repository {
                         a {
-                            href: project.url,
+                            href: repository,
                             rel: "noopener noreferrer",
                             target: "_blank",
-                            aria_label: "{project.action}: {project.name}",
-                            "{project.action}"
-                        }
-                        if let Some(repository) = project.repository {
-                            a {
-                                href: repository,
-                                rel: "noopener noreferrer",
-                                target: "_blank",
-                                aria_label: "View source: {project.name}",
-                                "Source"
-                            }
+                            aria_label: "View source: {project.name}",
+                            "Source"
                         }
                     }
                 }

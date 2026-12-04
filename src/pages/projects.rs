@@ -6,7 +6,7 @@ use crate::{
         project_entry::ProjectEntry,
         shell::{SectionHeading, SideGroup, Sidebar, CONTENT_ID},
     },
-    projects::{EXPERIMENTS, FEATURED, PAUSED, PRODUCTS},
+    projects::{EXPERIMENTS, FEATURED, PRODUCTS},
     search::SearchQuery,
     seo,
 };
@@ -24,7 +24,6 @@ pub fn Component() -> Element {
                 li { a { href: "#featured", class: "side-link", "Featured projects" } }
                 li { a { href: "#products", class: "side-link", "Products & tools" } }
                 li { a { href: "#experiments", class: "side-link", "Games & experiments" } }
-                li { a { href: "#paused", class: "side-link", "On pause" } }
             }
             SideGroup { title: "Featured",
                 for project in FEATURED {
@@ -80,14 +79,6 @@ pub fn Component() -> Element {
                 div { class: "project-list",
                     for project in EXPERIMENTS {
                         ProjectEntry { project }
-                    }
-                }
-            }
-            section { aria_labelledby: "paused",
-                SectionHeading { id: "paused", title: "On pause" }
-                div { class: "project-list",
-                    for project in PAUSED {
-                        ProjectEntry { project, paused: true }
                     }
                 }
             }

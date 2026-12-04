@@ -555,12 +555,6 @@
     white-space: nowrap;
   }
 
-  .project-status {
-    margin-bottom: 6px;
-    font-size: 13px;
-    color: rgb(var(--code-number));
-  }
-
   @media (max-width: 1000px) {
     .project-entry {
       grid-template-columns: minmax(0, 1fr);
